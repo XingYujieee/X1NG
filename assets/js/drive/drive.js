@@ -144,7 +144,7 @@ export async function mountDrive(host, { stops: stopData = [], onClose } = {}) {
   /* ---------- renderer / scene ---------- */
   patchFog();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, coarse ? 1.25 : 1.7));
+  renderer.setPixelRatio(Math.min(devicePixelRatio, coarse ? 1 : 1.25));   // 1.7 cost ~2x the pixels for little visible gain
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const scene = new THREE.Scene();
@@ -153,7 +153,7 @@ export async function mountDrive(host, { stops: stopData = [], onClose } = {}) {
   const hemi = new THREE.HemisphereLight(0xdcecff, 0x8a7458, 1.1);
   const sun = new THREE.DirectionalLight(0xffffff, 2.4);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(coarse ? 1024 : 4096, coarse ? 1024 : 4096);
+  sun.shadow.mapSize.set(coarse ? 1024 : 2048, coarse ? 1024 : 2048);
   Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 1, far: 180 });
   sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.04; sun.shadow.radius = coarse ? 1 : 3; sun.shadow.blurSamples = 12;
   const moon = new THREE.DirectionalLight(0x8aa2ff, 0);
@@ -174,14 +174,14 @@ export async function mountDrive(host, { stops: stopData = [], onClose } = {}) {
   };
   scene.environmentIntensity = 0.55;
 
-  const rt = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, stencilBuffer: true, samples: coarse ? 0 : 4 });
+  const rt = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, stencilBuffer: true, samples: coarse ? 0 : 2 });
   if (!coarse) { rt.depthTexture = new THREE.DepthTexture(2, 2); rt.depthTexture.format = THREE.DepthStencilFormat; rt.depthTexture.type = THREE.UnsignedInt248Type; }
   const composer = new EffectComposer(renderer, rt);
   composer.addPass(new RenderPass(scene, camera));
   // ambient occlusion from the depth of the frame just drawn (contact darkening under cars, eaves, trees, in corners)
   let gtao = null;
   if (!coarse) {
-    gtao = new GTAOPass(scene, camera, 2, 2, { depthTexture: composer.readBuffer.depthTexture }, { radius: 1.8, distanceExponent: 2, thickness: 2.5, scale: 1.8, samples: 12, distanceFallOff: 1.0 }, { lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
+    gtao = new GTAOPass(scene, camera, 2, 2, { depthTexture: composer.readBuffer.depthTexture }, { radius: 1.8, distanceExponent: 2, thickness: 2.5, scale: 1.8, samples: 8, distanceFallOff: 1.0 }, { lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 8 });
     gtao.blendIntensity = 1.0;
     const r0 = gtao.render.bind(gtao);
     gtao.render = (r, wb, rb, ...rest) => { gtao.gtaoMaterial.uniforms.tDepth.value = rb.depthTexture; gtao.pdMaterial.uniforms.tDepth.value = rb.depthTexture; return r0(r, wb, rb, ...rest); };
@@ -548,6 +548,7 @@ export async function mountDrive(host, { stops: stopData = [], onClose } = {}) {
   let last = performance.now(), trailClock = 0, uiClock = 0, leanP = 0, leanR = 0, blurK = 0, fovKick = 0;
   const prevVel = new THREE.Vector3();
   const startT = performance.now();
+  let drawnAt = 0, idleT = 0;
   $('.drive__load').classList.add('is-done'); setTimeout(() => $('.drive__load')?.remove(), 700);
   host.classList.add('is-intro'); requestAnimationFrame(() => requestAnimationFrame(() => host.classList.add('is-in')));
   const shapeBall = new R.Ball(0.35), identQ = { x: 0, y: 0, z: 0, w: 1 };
@@ -570,6 +571,11 @@ export async function mountDrive(host, { stops: stopData = [], onClose } = {}) {
   function frame(now) {
     if (!alive) return;
     raf = requestAnimationFrame(frame);
+    // power: nothing to draw while the tab is hidden or a photo covers the scene; cap at ~60 fps on 120 Hz screens,
+    // and drop to ~30 fps when the car has been parked with no input for a few seconds
+    if (document.hidden || viewing) { last = now; return; }
+    if (now - drawnAt < (idleT > 3 ? 1000 / 40 : 1000 / 75)) return;
+    drawnAt = now;
     const rawDt = (now - last) / 1000;
     const dt = Math.max(0, Math.min(0.08, rawDt)); last = now;   // the first rAF stamp can be older than the setup clock
     const tt = (now - startT) / 1000;
@@ -597,6 +603,7 @@ export async function mountDrive(host, { stops: stopData = [], onClose } = {}) {
     q0.set(pose.q0.x, pose.q0.y, pose.q0.z, pose.q0.w); q1.set(pose.q1.x, pose.q1.y, pose.q1.z, pose.q1.w);
     carG.quaternion.copy(q0).slerp(q1, pose.a);
     const V = car.body.linvel(), speed = Math.hypot(V.x, V.z), fwd = car.forward(), fs = car.speed();
+    idleT = speed < 0.3 && !(keys.gas || keys.brake || keys.left || keys.right || keys.boost) && !drag ? idleT + dt : 0;
     // body lean from acceleration and cornering (visual only)
     tmpV.set(V.x - prevVel.x, 0, V.z - prevVel.z).divideScalar(Math.max(dt, 1e-3)); prevVel.set(V.x, V.y, V.z);
     const accF = tmpV.x * fwd[0] + tmpV.z * fwd[2], accS = tmpV.x * fwd[2] - tmpV.z * fwd[0];
@@ -737,7 +744,7 @@ export async function mountDrive(host, { stops: stopData = [], onClose } = {}) {
     ENV.wet.value = damp(ENV.wet.value, wxKind === 'rain' ? wxAmt : 0, wxKind === 'rain' ? 0.35 : 0.06, dt);
     ENV.sand.value = damp(ENV.sand.value, wxKind === 'sand' ? wxAmt : 0, 0.6, dt);
     const f = applySky(P);
-    envT -= dt; if (envT <= 0) { envT = 0.5; bakeEnv(); }
+    envT -= dt; if (envT <= 0) { envT = 3; bakeEnv(); }   // the sky moves slowly; re-baking + PMREM twice a second was most of the idle GPU load
     airT -= dt; if (airT <= 0) { airT = 2; injectAir(scene); }
     // the cloud deck drifts with the wind; more cloud in rain and snow, almost none in a sandstorm
     ENV.cloudOff.value.x += (1.3 + windV.x * 0.5) * dt; ENV.cloudOff.value.y += (0.5 + windV.y * 0.5) * dt;
