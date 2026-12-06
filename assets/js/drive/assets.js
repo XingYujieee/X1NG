@@ -47,16 +47,28 @@ export function instance(lib, name, { shadow = true } = {}) {
 }
 
 /* many copies of one asset: one InstancedMesh per material part */
-export function instanced(lib, name, matrices, { shadow = true, patch } = {}) {
+export function instanced(lib, name, matrices, { shadow = true, patch, cell = 60 } = {}) {
   const A = lib[name]; const g = new THREE.Group(); g.name = name;
   if (!A || !matrices.length) return { group: g, meshes: [] };
-  const meshes = A.parts.map((p) => {
-    const mat = patch ? patch(p.material, p.name) : p.material;
-    const m = new THREE.InstancedMesh(p.geometry, mat, matrices.length);
-    matrices.forEach((mx, i) => m.setMatrixAt(i, mx));
-    m.castShadow = shadow; m.receiveShadow = true;
-    m.computeBoundingSphere();
-    g.add(m); return m;
+  // one InstancedMesh per 60 m cell rather than one for the whole island: a single island-wide bounding sphere meant
+  // every instance was drawn every frame (and again into the shadow map) even when it was behind the camera
+  const cells = new Map(), v = new THREE.Vector3();
+  matrices.forEach((mx, i) => {
+    v.setFromMatrixPosition(mx);
+    const k = Math.floor(v.x / cell) + ',' + Math.floor(v.z / cell);
+    (cells.get(k) || cells.set(k, []).get(k)).push(i);
   });
-  return { group: g, meshes };
+  const meshes = [], where = matrices.map(() => []);   // where[i] = [[mesh, slot], ...] for every part of instance i
+  for (const idx of cells.values()) {
+    for (const p of A.parts) {
+      const mat = patch ? patch(p.material, p.name) : p.material;
+      const m = new THREE.InstancedMesh(p.geometry, mat, idx.length);
+      idx.forEach((i, slot) => { m.setMatrixAt(slot, matrices[i]); where[i].push([m, slot]); });
+      m.userData.idx = idx;
+      m.castShadow = shadow; m.receiveShadow = true;
+      m.computeBoundingSphere();
+      g.add(m); meshes.push(m);
+    }
+  }
+  return { group: g, meshes, where };
 }

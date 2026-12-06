@@ -379,19 +379,19 @@ export function buildWorld(scene, physics, lib, grid, { coarse = false } = {}) {
     if (h < WATER_Y - 0.15 || h > WATER_Y + 0.35 || road(x, z) < 2.5 || nearStop(x, z, 8) || rnd() > 0.5) continue;
     rubble.push(mtx(x, h - 0.05, z, rnd() * 6.28, 0.8 + rnd() * rnd() * 2.6));
   }
-  if (lib.rubble && rubble.length) scene.add(instanced(lib, 'rubble', rubble, { shadow: true }).group);
+  if (lib.rubble && rubble.length) scene.add(instanced(lib, 'rubble', rubble, { shadow: false }).group);   // small stones: AO grounds them, shadows cost 160k tris
   const SOLID = { fir: 0.3, fir_snow: 0.3, palm: 0.24, ginkgo: 0.28, plane: 0.34, poplar: 0.24, blossom: 0.2 };
   const LOW = { shrub: 1, tuft: 1, reeds: 1, bush: 1 };
-  const treeMeshes = {};
+  const treeMeshes = {}, treeWhere = {};
   for (const type in trees) {
     const list = trees[type];
-    const { group, meshes } = instanced(lib, type, list.map(treeMtx), {
+    const { group, meshes, where } = instanced(lib, type, list.map(treeMtx), {
       shadow: !LOW[type],
       patch: (mat, name) => windPatch(mat, LOW[type] ? { bend: 0.05, push: 0.9, rigid: 0.05, flutter: name.startsWith('card') ? 0.03 : 0 } : { bend: name.startsWith('bark') ? 0.004 : 0.008, rigid: 1.2, fade: true, flutter: name.startsWith('card') ? 0.035 : 0 }, name),
     });
-    if (!LOW[type]) for (const m of meshes) { const fa = new THREE.InstancedBufferAttribute(new Float32Array(list.length), 1); fa.setUsage(THREE.DynamicDrawUsage); m.geometry = m.geometry.clone(); m.geometry.setAttribute('aFade', fa); }
+    if (!LOW[type]) for (const m of meshes) { const fa = new THREE.InstancedBufferAttribute(new Float32Array(m.count), 1); fa.setUsage(THREE.DynamicDrawUsage); m.geometry = m.geometry.clone(); m.geometry.setAttribute('aFade', fa); }
     list.forEach((t) => { t.fade = 0; });
-    scene.add(group); treeMeshes[type] = meshes;
+    scene.add(group); treeMeshes[type] = meshes; treeWhere[type] = where;
     if (SOLID[type]) for (const t of list) physics.statics.cyl(t.x, t.y + 1.5, t.z, 1.5, SOLID[type] * t.s, 'tree');
   }
   const shaking = new Set();
@@ -413,7 +413,7 @@ export function buildWorld(scene, physics, lib, grid, { coarse = false } = {}) {
       t.v += (-t.wob * 70 - t.v * 3.5) * dt; t.wob += t.v * dt; t.phase += dt;
       tmpQ.setFromAxisAngle(tmpP.set(t.ax, 0, t.az), t.wob * 0.2).multiply(t.tilt).multiply(new THREE.Quaternion().setFromAxisAngle(Y, t.ry));
       tmpM.compose(tmpP.set(t.x, t.y, t.z), tmpQ, tmpS.set(t.s, t.s, t.s));
-      for (const m of treeMeshes[t.type]) { m.setMatrixAt(t.i, tmpM); m.instanceMatrix.needsUpdate = true; }
+      for (const [m, slot] of treeWhere[t.type][t.i]) { m.setMatrixAt(slot, tmpM); m.instanceMatrix.needsUpdate = true; }
       if (Math.abs(t.wob) < 0.004 && Math.abs(t.v) < 0.03 && t.phase > 0.4) { t.wob = 0; shaking.delete(t); }
     }
   }
@@ -643,7 +643,7 @@ export function buildWorld(scene, physics, lib, grid, { coarse = false } = {}) {
           const f = t.fade + (want - t.fade) * Math.min(1, dt * (want ? 7 : 3));
           if (Math.abs(f - t.fade) > 0.002 || (want === 0 && t.fade > 0 && f < 0.01)) { t.fade = f < 0.01 && !want ? 0 : f; dirty = true; }
         }
-        if (dirty) for (const m of treeMeshes[type]) { const a = m.geometry.attributes.aFade; for (let i = 0; i < list.length; i++) a.array[i] = list[i].fade; a.needsUpdate = true; }
+        if (dirty) for (const m of treeMeshes[type]) { const a = m.geometry.attributes.aFade; if (!a) continue; const idx = m.userData.idx; for (let j = 0; j < idx.length; j++) a.array[j] = list[idx[j]].fade; a.needsUpdate = true; }
       }
     },
     update(dt, tt, ctx) {
